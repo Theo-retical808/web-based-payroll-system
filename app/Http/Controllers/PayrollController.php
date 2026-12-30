@@ -2,24 +2,150 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AuditLog;
+use App\Models\PayrollPeriod;
+use App\Models\PayrollRecord;
+use App\Services\PayrollEngineService;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
 class PayrollController extends Controller
 {
-    private function allPeriods(): array { return (require resource_path('data/payroll.php'))['periods']; }
-    private function totals(array $records): array { return ['gross'=>array_sum(array_column($records,'gross_pay')),'deductions'=>array_sum(array_column($records,'deductions')),'net'=>array_sum(array_column($records,'net_pay'))]; }
     public function overview()
     {
-        $periods=$this->allPeriods(); $employees=require resource_path('data/employees.php'); $stats=['periods'=>count($periods),'finalized'=>0,'net'=>0,'pending'=>0];
-        foreach($periods as &$p){$p['totals']=$this->totals($p['records']); if($p['status']==='Finalized'){$stats['finalized']++;$stats['net']+=$p['totals']['net'];}else $stats['pending']++;} unset($p);
-        $labels=array_column($periods,'period_label');$values=array_map(fn($p)=>$p['totals']['net'],$periods);return view('payroll.overview',compact('periods','stats','labels','values'));
+        $periods = PayrollPeriod::withCount('payrollRecords')
+            ->withSum('payrollRecords', 'gross_pay')
+            ->withSum('payrollRecords', 'net_pay')
+            ->withSum('payrollRecords', 'sss_ded')
+            ->withSum('payrollRecords', 'philhealth_ded')
+            ->withSum('payrollRecords', 'pagibig_ded')
+            ->withSum('payrollRecords', 'cash_advance')
+            ->latest('period_end')
+            ->get();
+
+        $latest = $periods->first();
+        $totalDisbursed = (float) $periods->where('status', 'locked')->sum('payroll_records_sum_net_pay');
+        $draftCount = $periods->where('status', 'draft')->count();
+        $lockedCount = $periods->where('status', 'locked')->count();
+
+        return view('payroll.overview', compact('periods', 'latest', 'totalDisbursed', 'draftCount', 'lockedCount'));
     }
-    public function periods(){ $periods=$this->allPeriods(); foreach($periods as &$p)$p['totals']=$this->totals($p['records']);unset($p); return view('payroll.periods',compact('periods')); }
-    public function records($periodId)
+
+    public function periods()
     {
-        $period=collect($this->allPeriods())->firstWhere('id',(int)$periodId);abort_if(!$period,404);$employees=require resource_path('data/employees.php');$map=array_column($employees,null,'employee_id');
-        foreach($period['records'] as &$r){$r['full_name']=$map[$r['employee_id']]['full_name']??$r['employee_id'];$r['pay_rate']=$map[$r['employee_id']]['pay_rate']??0;}unset($r);$totals=$this->totals($period['records']);return view('payroll.records',compact('period','totals'));
+        $periods = PayrollPeriod::withCount('payrollRecords')
+            ->withSum('payrollRecords', 'gross_pay')
+            ->withSum('payrollRecords', 'net_pay')
+            ->latest('period_end')
+            ->paginate(12);
+
+        return view('payroll.periods', compact('periods'));
     }
-    public function payslip($periodId,$employeeId)
+
+    public function storePeriod(Request $request)
     {
-        $period=collect($this->allPeriods())->firstWhere('id',(int)$periodId);abort_if(!$period,404);$record=collect($period['records'])->firstWhere('employee_id',$employeeId);abort_if(!$record,404);$employees=require resource_path('data/employees.php');$employee=collect($employees)->firstWhere('employee_id',$employeeId);abort_if(!$employee,404);return view('payroll.payslip',compact('period','record','employee'));
+        $storeId = auth()->user()->active_store_id;
+
+        $validated = $request->validate([
+            'period_start' => ['required', 'date'],
+            'period_end' => ['required', 'date', 'after_or_equal:period_start'],
+            'cutoff_type' => ['required', Rule::in(['weekly', 'semi_monthly', 'monthly'])],
+        ]);
+
+        $exists = PayrollPeriod::where('store_id', $storeId)
+            ->whereDate('period_start', $validated['period_start'])
+            ->whereDate('period_end', $validated['period_end'])
+            ->where('cutoff_type', $validated['cutoff_type'])
+            ->exists();
+
+        if ($exists) {
+            return back()->with('error', 'A payroll period with this exact date range and cutoff type already exists.');
+        }
+
+        $period = PayrollPeriod::create([
+            'store_id' => $storeId,
+            'period_start' => $validated['period_start'],
+            'period_end' => $validated['period_end'],
+            'cutoff_type' => $validated['cutoff_type'],
+            'status' => 'draft',
+        ]);
+
+        AuditLog::record(
+            action: 'payroll.period_created',
+            targetTable: 'payroll_periods',
+            targetId: $period->id,
+            details: "Created {$period->cutoffLabel()} payroll period {$period->label()}.",
+        );
+
+        return redirect()->route('payroll.records', $period)
+            ->with('success', 'Draft payroll period created. Click Generate Payroll to compute records.');
+    }
+
+    public function records(PayrollPeriod $period)
+    {
+        return view('payroll.records', compact('period'));
+    }
+
+    public function generate(PayrollPeriod $period, PayrollEngineService $engine)
+    {
+        try {
+            $records = $engine->generate($period);
+
+            return back()->with('success', "Payroll generated for {$records->count()} active employee(s).");
+        } catch (\Throwable $e) {
+            return back()->with('error', $e->getMessage());
+        }
+    }
+
+    public function lock(PayrollPeriod $period, PayrollEngineService $engine)
+    {
+        try {
+            $engine->lockPeriod($period);
+
+            return back()->with('success', 'Payroll period locked. All records are now read-only and immutable.');
+        } catch (\Throwable $e) {
+            return back()->with('error', $e->getMessage());
+        }
+    }
+
+    public function payslip(PayrollRecord $record)
+    {
+        $record->load([
+            'store',
+            'payrollPeriod',
+            'employee.wageScheme',
+            'employee.workSchedule',
+        ]);
+
+        return view('payroll.payslip', compact('record'));
+    }
+
+    public function downloadPdf(PayrollRecord $record)
+    {
+        $record->load([
+            'store',
+            'payrollPeriod',
+            'employee.wageScheme',
+            'employee.workSchedule',
+        ]);
+
+        AuditLog::record(
+            action: 'payroll.payslip_pdf_downloaded',
+            targetTable: 'payroll_records',
+            targetId: $record->id,
+            details: "Downloaded PDF payslip for {$record->employee->employee_code} ({$record->payrollPeriod->label()}).",
+        );
+
+        $pdf = Pdf::loadView('payroll.payslip-pdf', compact('record'))
+            ->setPaper('a4', 'portrait');
+
+        $filename = sprintf(
+            'payslip-%s-%s.pdf',
+            $record->employee->employee_code,
+            $record->payrollPeriod->period_end->format('Y-m-d')
+        );
+
+        return $pdf->download($filename);
     }
 }

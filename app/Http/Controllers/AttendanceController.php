@@ -2,27 +2,166 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AttendanceLog;
+use App\Models\AuditLog;
+use App\Models\Employee;
+use App\Services\AttendanceService;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+
 class AttendanceController extends Controller
 {
-    private function data(): array { return [require resource_path('data/employees.php'), require resource_path('data/attendance.php')]; }
     public function overview()
     {
-        [$employees, $data] = $this->data(); $records = $data['records']; $month = date('Y-m');
-        $monthRecords = array_values(array_filter($records, fn ($r) => str_starts_with($r['work_date'], $month)));
-        $stats = ['total' => count($monthRecords), 'present' => 0, 'late' => 0, 'absent' => 0];
-        foreach ($monthRecords as $r) if (isset($stats[strtolower($r['status'])])) $stats[strtolower($r['status'])]++;
-        $days = (int) date('t'); $scheduledDays = 0; for ($d=1; $d <= $days; $d++) if ((int) date('N', strtotime("$month-".sprintf('%02d',$d))) <= 5) $scheduledDays++;
-        $summary = []; foreach ($employees as $e) { $mine = array_values(array_filter($monthRecords, fn ($r) => $r['employee_id'] === $e['employee_id'])); $present=count(array_filter($mine,fn($r)=>$r['status']==='Present')); $summary[]=['employee'=>$e,'present'=>$present,'absent'=>count(array_filter($mine,fn($r)=>$r['status']==='Absent')),'late'=>count(array_filter($mine,fn($r)=>$r['status']==='Late')),'rate'=>$scheduledDays ? round($present/$scheduledDays*100,1) : 0]; }
-        $labels=[]; $trend=['Present'=>[],'Late'=>[],'Absent'=>[]]; for($i=29;$i>=0;$i--){$date=date('Y-m-d',strtotime("-$i days"));$labels[]=date('M j',strtotime($date));foreach($trend as $status=>$_)$trend[$status][]=count(array_filter($records,fn($r)=>$r['work_date']===$date&&$r['status']===$status));}
-        $preFilterEmployeeId = request('employee_id');
-        return view('attendance.overview', compact('stats','summary','labels','trend','monthRecords','preFilterEmployeeId'));
+        $store = auth()->user()->activeStore();
+        $today = Carbon::today();
+        $monthStart = $today->copy()->startOfMonth();
+
+        $todayLogs = AttendanceLog::with('employee:id,employee_code,full_name,position')
+            ->whereDate('log_date', $today->toDateString())
+            ->orderBy('time_in')
+            ->get();
+
+        $monthLogs = AttendanceLog::whereDate('log_date', '>=', $monthStart->toDateString())->get();
+
+        $summary = [
+            'active_employees' => Employee::where('status', 'active')->count(),
+            'present_today' => $todayLogs->count(),
+            'open_sessions_today' => $todayLogs->whereNull('time_out')->count(),
+            'late_this_month' => $monthLogs->where('late_mins', '>', 0)->count(),
+            'manual_this_month' => $monthLogs->where('method', 'manual_fallback')->count(),
+            'exceptions_open' => AttendanceLog::where('is_exception', true)->count(),
+            'ot_pending' => AttendanceLog::where('ot_hrs', '>', 0)->where('ot_approved', false)->count(),
+        ];
+
+        $chartLabels = [];
+        $chartPresent = [];
+        $chartLate = [];
+        for ($i = 13; $i >= 0; $i--) {
+            $d = Carbon::today()->subDays($i);
+            $logs = AttendanceLog::whereDate('log_date', $d->toDateString())->get();
+            $chartLabels[] = $d->format('M j');
+            $chartPresent[] = $logs->count();
+            $chartLate[] = $logs->where('late_mins', '>', 0)->count();
+        }
+
+        return view('attendance.overview', compact('store', 'todayLogs', 'summary', 'chartLabels', 'chartPresent', 'chartLate'));
     }
-    public function records()
+
+    public function records(Request $request)
     {
-        [$employees,$data]=$this->data(); $records=$data['records']; $employeeMap=array_column($employees,null,'employee_id');
-        foreach($records as &$r){$r['full_name']=$employeeMap[$r['employee_id']]['full_name']??$r['employee_id'];$r['adjustment_notes']='';} unset($r);
-        $preFilterEmployeeId=request('employee_id'); return view('attendance.records',compact('records','preFilterEmployeeId'));
+        $query = AttendanceLog::with(['employee:id,employee_code,full_name,position,schedule_id', 'employee.workSchedule:id,shift_name']);
+
+        if ($search = $request->string('search')->trim()->toString()) {
+            $query->whereHas('employee', function ($q) use ($search) {
+                $q->where('full_name', 'like', "%{$search}%")
+                    ->orWhere('employee_code', 'like', "%{$search}%");
+            });
+        }
+
+        if ($method = $request->string('method')->trim()->toString()) {
+            if (in_array($method, ['qr', 'manual_fallback'], true)) {
+                $query->where('method', $method);
+            }
+        }
+
+        if ($from = $request->string('from')->trim()->toString()) {
+            $query->whereDate('log_date', '>=', $from);
+        }
+
+        if ($to = $request->string('to')->trim()->toString()) {
+            $query->whereDate('log_date', '<=', $to);
+        }
+
+        if ($request->string('filter')->toString() === 'exceptions') {
+            $query->where('is_exception', true);
+        } elseif ($request->string('filter')->toString() === 'late') {
+            $query->where('late_mins', '>', 0);
+        }
+
+        $logs = $query->latest('log_date')->latest('time_in')->paginate(20)->withQueryString();
+
+        return view('attendance.records', compact('logs'));
     }
-    public function terminal(){ $employees=require resource_path('data/employees.php'); return view('attendance.terminal',compact('employees')); }
-    public function adjustments(){ [$employees,$data]=$this->data(); $adjustments=$data['adjustments']; $map=array_column($employees,null,'employee_id'); foreach($adjustments as &$a)$a['full_name']=$map[$a['employee_id']]['full_name']??$a['employee_id']; unset($a); return view('attendance.adjustments',compact('adjustments')); }
+
+    public function terminal()
+    {
+        $store = auth()->user()->activeStore();
+
+        return redirect()->route('kiosk.show', $store->store_code);
+    }
+
+    public function adjustments()
+    {
+        $exceptions = AttendanceLog::with(['employee:id,employee_code,full_name,position,schedule_id', 'employee.workSchedule:id,shift_name,time_in,time_out,break_mins'])
+            ->where(function ($q) {
+                $q->where('is_exception', true)->orWhereNull('time_out');
+            })
+            ->latest('log_date')
+            ->get();
+
+        $pendingOt = AttendanceLog::with('employee:id,employee_code,full_name,position')
+            ->where('ot_hrs', '>', 0)
+            ->where('ot_approved', false)
+            ->where('is_exception', false)
+            ->latest('log_date')
+            ->get();
+
+        return view('attendance.adjustments', compact('exceptions', 'pendingOt'));
+    }
+
+    public function scanExceptions(AttendanceService $service)
+    {
+        $count = $service->flagUnclosedSessions(auth()->user()->active_store_id);
+
+        return back()->with('success', "Scanned unclosed past sessions. {$count} new exception(s) flagged.");
+    }
+
+    public function resolveException(Request $request, AttendanceLog $log, AttendanceService $service)
+    {
+        $validated = $request->validate([
+            'time_in' => ['required', 'date'],
+            'time_out' => ['required', 'date', 'after:time_in'],
+            'ot_approved' => ['nullable', 'boolean'],
+            'remarks' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $service->resolveException(
+            log: $log,
+            timeIn: Carbon::parse($validated['time_in']),
+            timeOut: Carbon::parse($validated['time_out']),
+            approveOt: $request->boolean('ot_approved'),
+            remarks: $validated['remarks'] ?? null,
+        );
+
+        return back()->with('success', 'DTR exception resolved and hours recalculated.');
+    }
+
+    public function approveOt(AttendanceLog $log)
+    {
+        $log->update(['ot_approved' => true]);
+
+        AuditLog::record(
+            action: 'attendance.ot_approved',
+            targetTable: 'attendance_logs',
+            targetId: $log->id,
+            details: "Approved {$log->ot_hrs}h overtime for log #{$log->id} ({$log->log_date->toDateString()}).",
+        );
+
+        return back()->with('success', "Approved {$log->ot_hrs} OT hours.");
+    }
+
+    public function rejectOt(AttendanceLog $log)
+    {
+        $log->update(['ot_approved' => false, 'remarks' => trim(($log->remarks ? $log->remarks.' | ' : '').'OT not approved.')]);
+
+        AuditLog::record(
+            action: 'attendance.ot_rejected',
+            targetTable: 'attendance_logs',
+            targetId: $log->id,
+            details: "Rejected overtime for log #{$log->id} ({$log->log_date->toDateString()}).",
+        );
+
+        return back()->with('success', 'Overtime marked as not approved.');
+    }
 }

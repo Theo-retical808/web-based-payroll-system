@@ -1,0 +1,10 @@
+.git
+.github
+.kiro
+docs
+tests
+storage/logs/*
+database/database.sqlite
+phpunit.xml
+README.md
+employee_records_attendance_payroll_prototype_blueprint.md

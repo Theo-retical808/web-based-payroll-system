@@ -1,10 +1,5 @@
-import Alpine from 'alpinejs';
-import focus from '@alpinejs/focus';
 import Chart from 'chart.js/auto';
+import { Html5Qrcode } from 'html5-qrcode';
 
-Alpine.plugin(focus);
-
-window.Alpine = Alpine;
 window.Chart = Chart;
-
-Alpine.start();
+window.Html5Qrcode = Html5Qrcode;
