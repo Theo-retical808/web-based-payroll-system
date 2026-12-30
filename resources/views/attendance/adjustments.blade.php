@@ -1,7 +1,123 @@
-@extends('layouts.app') @section('title','Attendance Adjustments') @section('page-title','Attendance Adjustments')
+@extends('layouts.app')
+@section('title', 'Exceptions & OT Approvals')
+@section('page-title', 'DTR Exceptions & Overtime Approvals')
+
 @section('content')
-<div x-data="adjustmentList({{ Illuminate\Support\Js::from($adjustments) }})" class="space-y-4"><div class="flex justify-end"><select x-model="filter" class="rounded border p-2.5" aria-label="Filter adjustment status"><option value="">All requests</option><option>Pending</option><option>Approved</option><option>Rejected</option></select></div><div class="overflow-x-auto rounded-xl border bg-white"><table class="w-full text-left text-sm"><thead class="bg-gray-50"><tr><th class="p-3">Requested</th><th class="p-3">Employee</th><th class="p-3">Original record</th><th class="p-3">Requested change</th><th class="p-3">Reason</th><th class="p-3">Status</th><th class="p-3">Actions</th></tr></thead><tbody><template x-for="r in filtered" :key="r.id"><tr class="border-t"><td class="p-3" x-text="r.date_requested"></td><td class="p-3" x-text="r.full_name"></td><td class="p-3" x-text="`${r.work_date}: ${r.original_time_in||'—'} – ${r.original_time_out||'—'}`"></td><td class="p-3" x-text="`${r.requested_time_in||'—'} – ${r.requested_time_out||'—'}`"></td><td class="p-3" x-text="r.reason"></td><td class="p-3"><span x-text="r.status" class="rounded-full bg-teal-100 px-2 py-1"></span></td><td class="p-3 whitespace-nowrap"><button @click="selected=r;modal='details'" class="text-teal-800 underline">Details</button><template x-if="r.status==='Pending'"><span> <button @click="selected=r;modal='approve'" class="text-green-800 underline">Approve</button> <button @click="selected=r;modal='reject'" class="text-red-800 underline">Reject</button></span></template></td></tr></template><tr x-show="!filtered.length"><td colspan="7" class="p-8 text-center text-gray-700">No adjustment requests match this filter.</td></tr></tbody></table></div>
-<div x-show="modal==='details'" x-cloak class="fixed inset-0 z-40 grid place-items-center bg-black/50 p-4"><div x-trap.inert.noscroll="modal==='details'||modal==='approve'||modal==='reject'" role="dialog" aria-modal="true" class="w-full max-w-xl rounded-xl bg-white p-6"><h2 class="text-lg font-semibold">Adjustment details</h2><pre class="my-4 whitespace-pre-wrap text-sm" x-text="JSON.stringify(selected,null,2)"></pre><button @click="modal=''" class="rounded border px-4 py-2">Close</button></div></div>
-<div x-show="modal==='approve'||modal==='reject'" x-cloak class="fixed inset-0 z-40 grid place-items-center bg-black/50 p-4"><div x-trap.inert.noscroll="modal==='details'||modal==='approve'||modal==='reject'" role="dialog" aria-modal="true" class="w-full max-w-md rounded-xl bg-white p-6"><h2 class="text-lg font-semibold" x-text="modal==='approve'?'Approve adjustment?':'Reject adjustment?' "></h2><template x-if="modal==='reject'"><label class="mt-3 block text-sm">Reason<textarea x-model="rejectReason" required maxlength="500" class="mt-1 block w-full rounded border p-2.5"></textarea></label></template><div class="mt-4 flex justify-end gap-2"><button @click="modal='';rejectReason=''" class="rounded border px-4 py-2">Cancel</button><button @click="finish()" class="rounded bg-[#0b1f33] px-4 py-2 text-white">Confirm</button></div></div></div></div>
-<script>function adjustmentList(rows){return {rows,filter:'',modal:'',selected:null,rejectReason:'',get filtered(){return this.rows.filter(r=>!this.filter||r.status===this.filter)},finish(){if(this.modal==='reject'&&!this.rejectReason.trim())return;this.selected.status=this.modal==='approve'?'Approved':'Rejected';this.modal='';this.rejectReason='';this.$dispatch('show-toast',{message:'Adjustment '+this.selected.status.toLowerCase()+' (demo).'})}}}</script>
+<div class="space-y-6" x-data="{ resolveLog: null }">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p class="text-sm text-slate-600">Resolve unclosed Time In sessions flagged by BR-02 and approve or reject overtime hours before generating payroll.</p>
+        <form method="POST" action="{{ route('attendance.scan-exceptions') }}">
+            @csrf
+            <button type="submit" class="rounded-xl bg-[#0b1f33] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#163653]">Flag Unclosed Sessions</button>
+        </form>
+    </div>
+
+    {{-- Exceptions --}}
+    <section class="rounded-xl border border-gray-200 bg-white overflow-hidden">
+        <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+            <h2 class="text-sm font-semibold text-gray-900">Unclosed Sessions & DTR Exceptions ({{ $exceptions->count() }})</h2>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-100 text-xs">
+                <thead class="bg-slate-50 uppercase text-slate-600">
+                    <tr>
+                        <th class="px-4 py-3 text-left">Date</th>
+                        <th class="px-4 py-3 text-left">Employee</th>
+                        <th class="px-4 py-3 text-left">Recorded In</th>
+                        <th class="px-4 py-3 text-left">Remarks</th>
+                        <th class="px-4 py-3 text-center">Status</th>
+                        <th class="px-4 py-3 text-right">Action</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    @forelse ($exceptions as $log)
+                        <tr>
+                            <td class="px-4 py-3 whitespace-nowrap">{{ $log->log_date->format('M j, Y') }}</td>
+                            <td class="px-4 py-3 font-semibold text-slate-900">{{ $log->employee?->full_name }} <span class="font-mono font-normal text-slate-500">({{ $log->employee?->employee_code }})</span></td>
+                            <td class="px-4 py-3 tabular-nums">{{ $log->time_in?->format('Y-m-d h:i A') }}</td>
+                            <td class="px-4 py-3 text-slate-600">{{ $log->remarks ?? 'Awaiting Time Out' }}</td>
+                            <td class="px-4 py-3 text-center"><x-badge :status="$log->statusLabel()" size="sm" /></td>
+                            <td class="px-4 py-3 text-right">
+                                <button @click="resolveLog = @js([
+                                    'id' => $log->id,
+                                    'name' => $log->employee?->full_name,
+                                    'date' => $log->log_date->toDateString(),
+                                    'time_in' => $log->time_in?->format('Y-m-d\TH:i'),
+                                    'time_out' => $log->log_date->toDateString().'T17:00',
+                                ])" class="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800">Resolve</button>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="6" class="px-4 py-8 text-center text-gray-500">No open DTR exceptions. All sessions are clean!</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    {{-- Pending OT --}}
+    <section class="rounded-xl border border-gray-200 bg-white overflow-hidden">
+        <div class="px-5 py-4 border-b border-gray-100">
+            <h2 class="text-sm font-semibold text-gray-900">Pending Overtime Approvals ({{ $pendingOt->count() }})</h2>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-100 text-xs">
+                <thead class="bg-slate-50 uppercase text-slate-600">
+                    <tr>
+                        <th class="px-4 py-3 text-left">Date</th>
+                        <th class="px-4 py-3 text-left">Employee</th>
+                        <th class="px-4 py-3 text-left">Shift Window</th>
+                        <th class="px-4 py-3 text-right">OT Hours</th>
+                        <th class="px-4 py-3 text-right">Decision</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    @forelse ($pendingOt as $log)
+                        <tr>
+                            <td class="px-4 py-3 whitespace-nowrap">{{ $log->log_date->format('M j, Y') }}</td>
+                            <td class="px-4 py-3 font-semibold text-slate-900">{{ $log->employee?->full_name }}</td>
+                            <td class="px-4 py-3 tabular-nums">{{ $log->time_in?->format('h:i A') }} – {{ $log->time_out?->format('h:i A') }}</td>
+                            <td class="px-4 py-3 text-right font-bold text-teal-800 tabular-nums">{{ number_format((float)$log->ot_hrs, 2) }} hrs</td>
+                            <td class="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                                <form method="POST" action="{{ route('attendance.approve-ot', $log) }}" class="inline">
+                                    @csrf
+                                    <button type="submit" class="rounded-lg bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800">Approve</button>
+                                </form>
+                                <form method="POST" action="{{ route('attendance.reject-ot', $log) }}" class="inline">
+                                    @csrf
+                                    <button type="submit" class="rounded-lg border border-rose-300 px-3 py-1 font-semibold text-rose-700 hover:bg-rose-50">Reject</button>
+                                </form>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="5" class="px-4 py-8 text-center text-gray-500">No pending overtime logs.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    {{-- Resolve Exception Modal --}}
+    <div x-show="resolveLog" style="display:none" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" @click.self="resolveLog = null">
+        <template x-if="resolveLog">
+            <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+                <h3 class="text-lg font-bold text-slate-900">Resolve DTR Exception</h3>
+                <p class="text-xs text-slate-600 mt-1" x-text="`${resolveLog.name} · ${resolveLog.date}`"></p>
+                <form method="POST" :action="`{{ url('/attendance') }}/${resolveLog.id}/resolve`" class="mt-4 space-y-3">
+                    @csrf
+                    <div><label class="block text-xs font-semibold text-slate-700 mb-1">Verified Time In</label><input type="datetime-local" name="time_in" required x-model="resolveLog.time_in" class="w-full"></div>
+                    <div><label class="block text-xs font-semibold text-slate-700 mb-1">Verified Time Out</label><input type="datetime-local" name="time_out" required x-model="resolveLog.time_out" class="w-full"></div>
+                    <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                        <input type="checkbox" name="ot_approved" value="1" class="rounded border-slate-300 text-teal-700"> Approve resulting overtime (if any)
+                    </label>
+                    <div><label class="block text-xs font-semibold text-slate-700 mb-1">Resolution Note</label><input type="text" name="remarks" placeholder="Verified by manager via CCTV / logbook" class="w-full"></div>
+                    <div class="flex justify-end gap-2 pt-3">
+                        <button type="button" @click="resolveLog = null" class="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                        <button type="submit" class="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Save & Recalculate</button>
+                    </div>
+                </form>
+            </div>
+        </template>
+    </div>
+</div>
 @endsection

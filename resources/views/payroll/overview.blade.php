@@ -1,4 +1,53 @@
-@extends('layouts.app') @section('title','Payroll Overview') @section('page-title','Payroll Overview')
-@section('content')<div x-data="{open:new URLSearchParams(location.search).get('modal')==='create',errors:{}}" class="space-y-5"><div class="flex justify-between"><p class="text-sm text-gray-700">Payroll periods and disbursement summary.</p><button @click="open=true" class="rounded-lg bg-[#0b1f33] px-4 py-2.5 text-sm text-white">Create Period</button></div><div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><x-stat-card title="Total periods" :value="$stats['periods']"/><x-stat-card title="Finalized" :value="$stats['finalized']"/><x-stat-card title="Finalized net pay" :value="'₱'.number_format($stats['net'],2)"/><x-stat-card title="Pending" :value="$stats['pending']"/></div><div class="rounded-xl border bg-white p-5"><h2 class="mb-4 font-semibold">Net pay by period</h2><canvas id="payrollChart" height="100"></canvas></div><div class="overflow-x-auto rounded-xl border bg-white"><table class="w-full text-left text-sm"><thead class="bg-gray-50"><tr>@foreach(['Period','Cutoff Start','Cutoff End','Pay Date','Status','Gross','Deductions','Net Pay','Actions'] as $h)<th class="p-3">{{ $h }}</th>@endforeach</tr></thead><tbody>@foreach($periods as $p)<tr class="border-t"><td class="p-3">{{ $p['period_label'] }}</td><td class="p-3">{{ $p['cutoff_start'] }}</td><td class="p-3">{{ $p['cutoff_end'] }}</td><td class="p-3">{{ date('m/d/Y',strtotime($p['pay_date'])) }}</td><td class="p-3"><x-badge :status="$p['status']"/></td><td class="p-3">₱{{ number_format($p['totals']['gross'],2) }}</td><td class="p-3">₱{{ number_format($p['totals']['deductions'],2) }}</td><td class="p-3">₱{{ number_format($p['totals']['net'],2) }}</td><td class="p-3"><a class="text-teal-800 underline" href="{{ route('payroll.records',$p['id']) }}">View Records</a></td></tr>@endforeach</tbody></table></div>
-<div x-show="open" x-cloak class="fixed inset-0 z-40 grid place-items-center bg-black/50 p-4"><form @submit.prevent="open=false;$dispatch('show-toast',{message:'Payroll period created (demo).'})" class="w-full max-w-lg space-y-3 rounded-xl bg-white p-6" x-trap.inert.noscroll="open" role="dialog" aria-modal="true"><h2 class="text-lg font-semibold">Create Payroll Period</h2><label class="block text-sm">Period label<input required class="mt-1 w-full rounded border p-2.5"></label><label class="block text-sm">Cutoff start<input required type="date" class="mt-1 w-full rounded border p-2.5"></label><label class="block text-sm">Cutoff end<input required type="date" class="mt-1 w-full rounded border p-2.5"></label><label class="block text-sm">Pay date<input required type="date" class="mt-1 w-full rounded border p-2.5"></label><div class="flex justify-end gap-2"><button type="button" @click="open=false" class="rounded border px-4 py-2">Cancel</button><button class="rounded bg-[#0b1f33] px-4 py-2 text-white">Create</button></div></form></div></div>
-@push('scripts')<script>document.addEventListener('DOMContentLoaded',()=>new Chart(document.getElementById('payrollChart'),{type:'bar',data:{labels:{{ Illuminate\Support\Js::from($labels) }},datasets:[{label:'Net pay (₱)',data:{{ Illuminate\Support\Js::from($values) }},backgroundColor:'#1d4ed8'}]}}))</script>@endpush @endsection
+@extends('layouts.app')
+@section('title', 'Payroll Overview')
+@section('page-title', 'Payroll Overview')
+
+@section('content')
+<div class="space-y-6">
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <x-stat-card title="Total Disbursed (Locked)" :value="'₱'.number_format($totalDisbursed, 2)" subtitle="Immutable finalized cutoffs" color="success" />
+        <x-stat-card title="Latest Net Payroll" :value="'₱'.number_format((float)($latest?->payroll_records_sum_net_pay ?? 0), 2)" :subtitle="$latest?->label() ?? 'No periods yet'" color="primary" />
+        <x-stat-card title="Draft Periods" :value="$draftCount" subtitle="Open for vale edits & recalc" color="warning" />
+        <x-stat-card title="Locked Periods" :value="$lockedCount" subtitle="Read-only (BR-04)" color="info" />
+    </div>
+
+    <div class="flex justify-end">
+        <a href="{{ route('payroll.periods') }}" class="rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800">Manage Payroll Periods →</a>
+    </div>
+
+    <div class="rounded-xl border border-gray-200 bg-white overflow-x-auto">
+        <table class="min-w-full divide-y divide-gray-200 text-sm">
+            <thead class="bg-slate-50 text-xs uppercase text-slate-600">
+                <tr>
+                    <th class="px-4 py-3 text-left font-semibold">Period</th>
+                    <th class="px-4 py-3 text-left font-semibold">Cutoff</th>
+                    <th class="px-4 py-3 text-right font-semibold">Gross</th>
+                    <th class="px-4 py-3 text-right font-semibold">SSS</th>
+                    <th class="px-4 py-3 text-right font-semibold">PhilHealth</th>
+                    <th class="px-4 py-3 text-right font-semibold">Pag-IBIG</th>
+                    <th class="px-4 py-3 text-right font-semibold">Vale</th>
+                    <th class="px-4 py-3 text-right font-semibold">Net Pay</th>
+                    <th class="px-4 py-3 text-center font-semibold">Status</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+                @forelse ($periods as $p)
+                    <tr class="hover:bg-slate-50">
+                        <td class="px-4 py-3 font-semibold"><a href="{{ route('payroll.records', $p) }}" class="text-teal-800 hover:underline">{{ $p->label() }}</a></td>
+                        <td class="px-4 py-3 text-slate-600">{{ $p->cutoffLabel() }}</td>
+                        <td class="px-4 py-3 text-right tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_gross_pay, 2) }}</td>
+                        <td class="px-4 py-3 text-right tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_sss_ded, 2) }}</td>
+                        <td class="px-4 py-3 text-right tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_philhealth_ded, 2) }}</td>
+                        <td class="px-4 py-3 text-right tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_pagibig_ded, 2) }}</td>
+                        <td class="px-4 py-3 text-right tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_cash_advance, 2) }}</td>
+                        <td class="px-4 py-3 text-right font-bold text-slate-900 tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_net_pay, 2) }}</td>
+                        <td class="px-4 py-3 text-center"><x-badge :status="$p->status" size="sm" /></td>
+                    </tr>
+                @empty
+                    <tr><td colspan="9" class="px-4 py-8 text-center text-gray-500">No payroll periods yet.</td></tr>
+                @endforelse
+            </tbody>
+        </table>
+    </div>
+</div>
+@endsection

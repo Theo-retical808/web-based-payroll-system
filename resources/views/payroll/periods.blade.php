@@ -1,2 +1,74 @@
-@extends('layouts.app') @section('title','Payroll Periods') @section('page-title','Payroll Periods')
-@section('content')<div x-data="periodsManager({{ Illuminate\Support\Js::from($periods) }})" class="grid gap-4 lg:grid-cols-2"><template x-for="(p,i) in rows" :key="p.id"><article class="rounded-xl border bg-white p-5"><div class="flex justify-between"><h2 class="text-lg font-semibold" x-text="p.period_label"></h2><span x-text="p.status" class="rounded-full bg-gray-100 px-3 py-1 text-sm"></span></div><p class="mt-2 text-sm text-gray-700" x-text="`${p.cutoff_start} – ${p.cutoff_end} · Pay date ${p.pay_date}`"></p><p class="mt-2 text-sm">Employees: <span x-text="p.records.length"></span></p><div class="mt-4 grid grid-cols-3 gap-2 text-sm"><div>Gross<br><b x-text="money(p.totals.gross)"></b></div><div>Deductions<br><b x-text="money(p.totals.deductions)"></b></div><div>Net<br><b x-text="money(p.totals.net)"></b></div></div><div class="mt-4 flex gap-2"><button x-show="p.status==='Draft'" @click="p.status='Under Review';$dispatch('show-toast',{message:'Payroll review started.'})" class="rounded bg-[#0b1f33] px-4 py-2 text-sm text-white">Start Review</button><button x-show="p.status==='Under Review'" @click="selected=p;confirmOpen=true" class="rounded bg-emerald-700 px-4 py-2 text-sm text-white">Finalize</button><button x-show="p.status==='Finalized'" disabled title="This period is finalized" class="rounded bg-gray-200 px-4 py-2 text-sm">Finalized</button><a class="rounded border px-4 py-2 text-sm" :href="`/payroll/records/${p.id}`">View records</a></div></article></template><div x-show="confirmOpen" x-cloak class="fixed inset-0 z-40 grid place-items-center bg-black/50 p-4"><div x-trap.inert.noscroll="confirmOpen" role="dialog" aria-modal="true" class="w-full max-w-md rounded-xl bg-white p-6"><h3 class="text-lg font-semibold">Finalize payroll period?</h3><p class="my-3 text-sm">This will mark <span x-text="selected?.period_label"></span> as finalized.</p><div class="flex justify-end gap-2"><button @click="confirmOpen=false" class="rounded border px-4 py-2">Cancel</button><button @click="selected.status='Finalized';confirmOpen=false;$dispatch('show-toast',{message:'Payroll period finalized.'})" class="rounded bg-[#0b1f33] px-4 py-2 text-white">Confirm</button></div></div></div></div><script>function periodsManager(rows){return {rows,confirmOpen:false,selected:null,money(v){return '₱'+Number(v).toLocaleString('en-PH',{minimumFractionDigits:2})}}}</script>@endsection
+@extends('layouts.app')
+@section('title', 'Payroll Periods')
+@section('page-title', 'Payroll Periods & Cutoffs')
+
+@section('content')
+<div class="space-y-6" x-data="{ showCreate: false }">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p class="text-sm text-slate-600">Create weekly, semi-monthly, or monthly payroll cutoffs. Locked periods are immutable (BR-04).</p>
+        <button @click="showCreate = true" class="shrink-0 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800">+ New Payroll Period</button>
+    </div>
+
+    <div class="rounded-xl border border-gray-200 bg-white overflow-x-auto">
+        <table class="min-w-full divide-y divide-gray-200 text-sm">
+            <thead class="bg-slate-50 text-xs uppercase text-slate-600">
+                <tr>
+                    <th class="px-4 py-3 text-left font-semibold">Date Range</th>
+                    <th class="px-4 py-3 text-left font-semibold">Cutoff Type</th>
+                    <th class="px-4 py-3 text-center font-semibold">Records</th>
+                    <th class="px-4 py-3 text-right font-semibold">Total Gross</th>
+                    <th class="px-4 py-3 text-right font-semibold">Total Net</th>
+                    <th class="px-4 py-3 text-center font-semibold">Status</th>
+                    <th class="px-4 py-3 text-right font-semibold">Action</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+                @forelse ($periods as $p)
+                    <tr class="hover:bg-slate-50">
+                        <td class="px-4 py-3 font-semibold text-slate-900">{{ $p->label() }}</td>
+                        <td class="px-4 py-3 text-slate-600">{{ $p->cutoffLabel() }}</td>
+                        <td class="px-4 py-3 text-center">{{ $p->payroll_records_count }}</td>
+                        <td class="px-4 py-3 text-right tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_gross_pay, 2) }}</td>
+                        <td class="px-4 py-3 text-right font-bold text-teal-800 tabular-nums">₱{{ number_format((float)$p->payroll_records_sum_net_pay, 2) }}</td>
+                        <td class="px-4 py-3 text-center"><x-badge :status="$p->status" size="sm" /></td>
+                        <td class="px-4 py-3 text-right">
+                            <a href="{{ route('payroll.records', $p) }}" class="rounded-lg bg-[#0b1f33] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#163653]">
+                                {{ $p->isLocked() ? 'View Sheet' : 'Process Sheet' }} →
+                            </a>
+                        </td>
+                    </tr>
+                @empty
+                    <tr><td colspan="7" class="px-4 py-8 text-center text-gray-500">No payroll periods yet.</td></tr>
+                @endforelse
+            </tbody>
+        </table>
+    </div>
+
+    {{ $periods->links() }}
+
+    <div x-show="showCreate" style="display:none" class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" @click.self="showCreate = false">
+        <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <h3 class="text-lg font-bold text-slate-900">Create Payroll Period</h3>
+            <form method="POST" action="{{ route('payroll.periods.store') }}" class="mt-4 space-y-3">
+                @csrf
+                <div class="grid grid-cols-2 gap-3">
+                    <div><label class="block text-xs font-semibold text-slate-700 mb-1">Period Start</label><input type="date" name="period_start" required class="w-full"></div>
+                    <div><label class="block text-xs font-semibold text-slate-700 mb-1">Period End</label><input type="date" name="period_end" required class="w-full"></div>
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Cutoff Type</label>
+                    <select name="cutoff_type" class="w-full">
+                        <option value="weekly">Weekly</option>
+                        <option value="semi_monthly" selected>Semi-Monthly</option>
+                        <option value="monthly">Monthly</option>
+                    </select>
+                </div>
+                <div class="flex justify-end gap-2 pt-3">
+                    <button type="button" @click="showCreate = false" class="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Cancel</button>
+                    <button type="submit" class="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800">Create Draft</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+@endsection

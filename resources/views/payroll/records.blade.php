@@ -1,3 +1,17 @@
-@extends('layouts.app') @section('title','Payroll Records') @section('page-title','Payroll Records')
-@section('content')<div x-data="{q:'',adjust:false,errors:{}}" class="space-y-4"><a href="{{ route('payroll.overview') }}" class="text-sm text-teal-800 underline">← Payroll overview</a><div class="rounded-xl border bg-white p-5"><h2 class="text-xl font-semibold">{{ $period['period_label'] }}</h2><p class="text-sm text-gray-700">{{ $period['cutoff_start'] }} – {{ $period['cutoff_end'] }} · Pay date {{ $period['pay_date'] }} · <x-badge :status="$period['status']"/></p></div><input x-model.debounce.300ms="q" placeholder="Search employee name" class="w-full rounded border p-2.5"><x-data-table><thead class="bg-gray-50"><tr>@foreach(['Employee Name','Position','Pay Type','Days Worked','Basic Pay','Allowances','Deductions','Net Pay','Actions'] as $h)<th class="p-3">{{ $h }}</th>@endforeach</tr></thead><tbody>@foreach($period['records'] as $r)<tr class="border-t" x-show="!q||'{{ strtolower($r['full_name']) }}'.includes(q.toLowerCase())"><td class="p-3">{{ $r['full_name'] }}</td><td class="p-3">{{ $r['position'] }}</td><td class="p-3">{{ $r['pay_type'] }}</td><td class="p-3">{{ $r['days_worked'] }}</td><td class="p-3">₱{{ number_format($r['basic_pay'],2) }}</td><td class="p-3">₱{{ number_format($r['allowances'],2) }}</td><td class="p-3">₱{{ number_format($r['deductions'],2) }}</td><td class="p-3">₱{{ number_format($r['net_pay'],2) }}</td><td class="p-3 whitespace-nowrap"><a class="text-teal-800 underline" href="{{ route('payroll.payslip',[$period['id'],$r['employee_id']]) }}">View Payslip</a> <button @click="adjust=true" class="text-teal-800 underline">Add Adjustment</button></td></tr>@endforeach<tr class="border-t bg-gray-50 font-semibold"><td class="p-3" colspan="4">Totals</td><td>₱{{ number_format(array_sum(array_column($period['records'],'basic_pay')),2) }}</td><td>₱{{ number_format(array_sum(array_column($period['records'],'allowances')),2) }}</td><td>₱{{ number_format($totals['deductions'],2) }}</td><td>₱{{ number_format($totals['net'],2) }}</td><td></td></tr></tbody></x-data-table>
-<div x-show="adjust" x-cloak class="fixed inset-0 z-40 grid place-items-center bg-black/50 p-4"><form @submit.prevent="adjust=false;$dispatch('show-toast',{message:'Payroll adjustment added (demo).'})" class="w-full max-w-lg space-y-3 rounded-xl bg-white p-6" x-trap.inert.noscroll="adjust" role="dialog" aria-modal="true"><h2 class="text-lg font-semibold">Add Payroll Adjustment</h2><label class="block text-sm">Type<select required class="mt-1 w-full rounded border p-2.5"><option value="">Select type</option><option>Earning</option><option>Deduction</option></select></label><label class="block text-sm">Amount<input required type="number" min=".01" step=".01" class="mt-1 w-full rounded border p-2.5"></label><label class="block text-sm">Reason<textarea required class="mt-1 w-full rounded border p-2.5"></textarea></label><div class="flex justify-end gap-2"><button type="button" @click="adjust=false" class="rounded border px-4 py-2">Cancel</button><button class="rounded bg-[#0b1f33] px-4 py-2 text-white">Save</button></div></form></div></div>@endsection
+@extends('layouts.app')
+@section('title', 'Payroll Sheet')
+@section('page-title', 'Payroll Sheet · '.$period->label())
+
+@section('content')
+<div class="space-y-5">
+    <div class="flex items-center justify-between">
+        <a href="{{ route('payroll.periods') }}" class="text-sm font-semibold text-teal-700 hover:underline">← Back to Payroll Periods</a>
+        <div class="flex items-center gap-2">
+            <span class="text-xs font-semibold text-slate-500">{{ $period->cutoffLabel() }}</span>
+            <x-badge :status="$period->status" />
+        </div>
+    </div>
+
+    <livewire:payroll-sheet :period="$period" />
+</div>
+@endsection

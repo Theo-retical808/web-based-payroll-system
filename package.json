@@ -20,6 +20,7 @@
         "alpinejs": "^3.17.5",
         "autoprefixer": "^10.6.2",
         "chart.js": "^4.6.1",
+        "html5-qrcode": "^2.3.9",
         "postcss": "^8.5.33"
     }
 }

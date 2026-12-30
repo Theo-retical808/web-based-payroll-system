@@ -2,95 +2,78 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AttendanceLog;
+use App\Models\AuditLog;
+use App\Models\Employee;
+use App\Models\PayrollPeriod;
+use App\Models\WageScheme;
+use App\Models\WorkSchedule;
+use Carbon\Carbon;
+
 class DashboardController extends Controller
 {
     public function index()
     {
-        $attendance  = require resource_path('data/attendance.php');
-        $employees   = require resource_path('data/employees.php');
-        $payrollData = require resource_path('data/payroll.php');
+        $store = auth()->user()->activeStore();
+        $today = Carbon::today()->toDateString();
 
-        $records = $attendance['records'];
-        $today   = date('Y-m-d');
+        $activeEmployees = Employee::where('status', 'active')->count();
+        $archivedEmployees = Employee::where('status', 'archived')->count();
+        $todayLogs = AttendanceLog::whereDate('log_date', $today)->get();
+        $presentToday = $todayLogs->count();
+        $lateToday = $todayLogs->where('late_mins', '>', 0)->count();
+        $exceptionCount = AttendanceLog::where('is_exception', true)->count();
+        $wageSchemeCount = WageScheme::count();
+        $scheduleCount = WorkSchedule::count();
 
-        // --- Stat cards ---
-        $totalActive = count(array_filter($employees, fn($e) => $e['employment_status'] === 'Active'));
-
-        $todayRecords = array_filter($records, fn($r) => $r['work_date'] === $today);
-
-        $presentToday = count(array_filter($todayRecords, fn($r) => in_array($r['status'], ['Present', 'Late', 'Half-Day'])));
-
-        $absentToday = count(array_filter($todayRecords, fn($r) => $r['status'] === 'Absent'));
-
-        $missingTimeout = count(array_filter($todayRecords, fn($r) => $r['time_in'] !== null && $r['time_out'] === null));
-
-        $stats = [
-            'total_active'    => $totalActive,
-            'present_today'   => $presentToday,
-            'absent_today'    => $absentToday,
-            'missing_timeout' => $missingTimeout,
-        ];
-
-        // --- Recent attendance (last 5 by date desc, then merge employee name) ---
-        $employeeMap = array_column($employees, null, 'employee_id');
-        $recordsWithName = array_map(function ($r) use ($employeeMap) {
-            $r['full_name'] = $employeeMap[$r['employee_id']]['full_name'] ?? $r['employee_id'];
-            return $r;
-        }, $records);
-
-        // Sort by work_date desc, then time_in desc
-        usort($recordsWithName, function ($a, $b) {
-            $dateCompare = strcmp($b['work_date'], $a['work_date']);
-            if ($dateCompare !== 0) return $dateCompare;
-            return strcmp($b['time_in'] ?? '', $a['time_in'] ?? '');
-        });
-
-        $recentAttendance = array_slice($recordsWithName, 0, 5);
-
-        // --- Payroll periods (up to 10) ---
-        $payrollPeriods = array_slice($payrollData['periods'], 0, 10);
-
-        // --- Chart: 7-day attendance trend ---
+        // 14-day trend for Chart.js
         $chartLabels = [];
-        $presentCounts = [];
-        $lateCounts    = [];
-        $absentCounts  = [];
-
-        for ($i = 6; $i >= 0; $i--) {
-            $date = date('Y-m-d', strtotime("-{$i} days"));
-            $dayRecords = array_filter($records, fn($r) => $r['work_date'] === $date);
-            $chartLabels[]   = date('M j', strtotime($date));
-            $presentCounts[] = count(array_filter($dayRecords, fn($r) => $r['status'] === 'Present'));
-            $lateCounts[]    = count(array_filter($dayRecords, fn($r) => $r['status'] === 'Late'));
-            $absentCounts[]  = count(array_filter($dayRecords, fn($r) => $r['status'] === 'Absent'));
+        $chartOnTime = [];
+        $chartLate = [];
+        $chartManual = [];
+        for ($i = 13; $i >= 0; $i--) {
+            $date = Carbon::today()->subDays($i);
+            $dayLogs = AttendanceLog::whereDate('log_date', $date->toDateString())->get();
+            $chartLabels[] = $date->format('M j');
+            $chartOnTime[] = $dayLogs->where('late_mins', 0)->count();
+            $chartLate[] = $dayLogs->where('late_mins', '>', 0)->count();
+            $chartManual[] = $dayLogs->where('method', 'manual_fallback')->count();
         }
 
-        $attendanceTrendDatasets = [
-            ['label' => 'Present', 'data' => $presentCounts, 'backgroundColor' => '#0f766e'],
-            ['label' => 'Late',    'data' => $lateCounts,    'backgroundColor' => '#0b1f33'],
-            ['label' => 'Absent',  'data' => $absentCounts,  'backgroundColor' => '#b91c1c'],
-        ];
+        $periods = PayrollPeriod::withCount('payrollRecords')
+            ->withSum('payrollRecords', 'net_pay')
+            ->latest('period_end')
+            ->take(5)
+            ->get();
 
-        // --- Chart: Employment type doughnut ---
-        $typeCounts = ['Full-Time' => 0, 'Part-Time' => 0, 'Contractual' => 0];
-        foreach ($employees as $e) {
-            if ($e['employment_status'] === 'Active' && isset($typeCounts[$e['employment_type']])) {
-                $typeCounts[$e['employment_type']]++;
-            }
-        }
-        $employmentTypeDataset = [
-            'labels' => array_keys($typeCounts),
-            'data'   => array_values($typeCounts),
-            'backgroundColor' => ['#0b1f33', '#0f766e', '#5eead4'],
-        ];
+        $recentLogs = AttendanceLog::with('employee:id,employee_code,full_name,position')
+            ->latest('log_date')
+            ->latest('time_in')
+            ->take(8)
+            ->get();
+
+        $recentAudits = AuditLog::with('user:id,name')
+            ->where('store_id', $store?->id)
+            ->latest('created_at')
+            ->take(6)
+            ->get();
 
         return view('dashboard.index', compact(
-            'stats',
-            'recentAttendance',
-            'payrollPeriods',
+            'store',
+            'activeEmployees',
+            'archivedEmployees',
+            'presentToday',
+            'lateToday',
+            'exceptionCount',
+            'wageSchemeCount',
+            'scheduleCount',
             'chartLabels',
-            'attendanceTrendDatasets',
-            'employmentTypeDataset'
+            'chartOnTime',
+            'chartLate',
+            'chartManual',
+            'periods',
+            'recentLogs',
+            'recentAudits',
         ));
     }
 }
